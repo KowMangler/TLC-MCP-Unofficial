@@ -32,7 +32,7 @@ flowchart TB
 
   subgraph LOCAL["Local state — gitignored / outside repo"]
     STATE["state/tlc-session.json<br/>Playwright storageState: PHPSESSID, _identity,<br/>_csrf, trusted_device (credential-equivalent)"]
-    CREDS["~/.config/tlc-mcp/credentials.env<br/>TLC_EMAIL / TLC_PASSWORD (chmod 600)"]
+    CREDS["TLC_EMAIL/TLC_PASSWORD env or credentials.env<br/>Windows: Credential Manager entry 'tlc-mcp:traillifeconnect.com'<br/>(DPAPI keystore, read via scripts/tlc-credential.ps1 -Action get)"]
   end
 
   subgraph SITE["traillifeconnect.com — Yii2, server-rendered, no API"]
@@ -78,7 +78,9 @@ The MCP surface. Owns **what the agent may say**, not how HTTP works.
   only given fields overridden); delete + add_lesson both **verify by re-reading** the grid
   instead of trusting the response page text (Yii landing pages can carry misleading flashes).
 - **Session bootstrap:** `ensureSession()` before every tool except `tlc_login`; credentials
-  loaded from env or `~/.config/tlc-mcp/credentials.env`.
+  loaded from env or `~/.config/tlc-mcp/credentials.env`, and on win32 additionally from the
+  **Windows Credential Manager** entry `tlc-mcp:traillifeconnect.com` (spawnSync of
+  `scripts/tlc-credential.ps1 -Action get`, which prints `{email,password}` JSON on stdout).
 
 ### Session/HTTP layer — `src/tlc-client.js`
 The single `TLCClient` class; everything site-facing.
@@ -169,6 +171,8 @@ There are **no database, ORM, or HTTP-client libraries** — persistence is one
 | `src/index.js` | MCP server: tool registration, schemas, domain helpers. | yes |
 | `src/tlc-client.js` | `TLCClient`: session, CSRF, form/grid parsers. The reusable library. | yes |
 | `package.json` / `package-lock.json` | 3 direct deps; stdio entry `src/index.js` (`bin: tlc-mcp-server`). | yes |
+| `scripts/tlc-credential.ps1` | Windows Credential Manager helper: WPF popup dialog (masked password box) + `CredWrite`/`CredRead`/`CredDelete` P/Invoke. `install.ps1` calls `-Action set`; the server itself calls `-Action get` on win32. | yes |
+| `install.sh` / `install.ps1` | Linux / Windows installers (node bootstrap, npm ci, Playwright Chromium, credentials setup, stdio smoke test). | yes |
 | `test-report.js` | Read-path verification over real MCP stdio (live data). | yes |
 | `test-write.js` | Create→report→details→update→delete regression loop with a labeled test event. | yes |
 | `recon.js` `recon2.js` `recon3.js` `recon4.js` | Discovery scripts from the original site-mapping phase: session check, login→2FA dump, 2FA completion (`argv` code), route dumps. Historical; kept for re-mapping after site changes. | yes |
@@ -181,8 +185,10 @@ There are **no database, ORM, or HTTP-client libraries** — persistence is one
 
 ## 6. Security boundaries
 
-- **Secrets live outside the repo:** credentials file at `~/.config/tlc-mcp/credentials.env`;
-  session state in `state/`; site data dumps in `out/` — all three excluded by `.gitignore`.
+- **Secrets live outside the repo:** on Windows, credentials live in the **Credential
+  Manager** (DPAPI-protected keystore, no plaintext file); on Linux, `~/.config/tlc-mcp/credentials.env`;
+  session state in `state/`; site data dumps in `out/` — all excluded by `.gitignore`
+  (except the keystore, which is outside the filesystem entirely).
   A fresh `git init && git add -A` therefore stages nothing secret *as long as the
   `.gitignore` is committed and nothing is force-added*.
 - **iCal feed URLs are bearer secrets** (`/icalendar/<token>/<token>/scope`) — they exist only

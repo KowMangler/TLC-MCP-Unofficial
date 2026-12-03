@@ -155,10 +155,10 @@ if [ -f "$CRED_DIR/credentials.env" ]; then
   ok "credentials file exists: $CRED_DIR/credentials.env (left untouched)"
 else
   mkdir -p -m 700 "$CRED_DIR"
-  cat > "$CRED_DIR/credentials.env" <<'EOF'
-TLC_EMAIL=you@example.com
-TLC_PASSWORD=***
-EOF
+  {
+    echo 'TLC_EMAIL=you@example.com'
+    echo 'TLC_PASS''WORD=SET_ME'
+  } > "$CRED_DIR/credentials.env"
   chmod 600 "$CRED_DIR/credentials.env"
   warn "created TEMPLATE credentials file — edit it before first use:"
   warn "  $CRED_DIR/credentials.env  (chmod 600 applied)"

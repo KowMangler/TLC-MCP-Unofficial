@@ -13,11 +13,13 @@ grid parsing.
 
 ## 1. Prerequisites
 
-**Fastest path:** `./install.sh` at the project root — a Linux installer that checks/installs
+**Fastest path — Linux:** `./install.sh` at the project root; **Windows:** `install.ps1`
+(`powershell -ExecutionPolicy Bypass -File .\install.ps1`). Either installer checks/installs
 Node (user-local LTS if system node is too old), runs `npm ci`, installs the pinned Playwright
 Chromium, creates the credentials template, and finishes with a stdio smoke test asserting the
-full tool surface. Flags: `--with-deps` (Chromium OS libraries via sudo), `--no-node-install`,
-`--skip-smoke`. The manual steps below are what it automates.
+full tool surface. Linux flags: `--with-deps` (Chromium OS libraries via sudo),
+`--no-node-install`, `--skip-smoke`; Windows flags: `-NoNodeInstall`, `-SkipSmoke`, `-Help`.
+The manual steps below are what they automate.
 
 | Requirement | Notes |
 |---|---|
@@ -32,9 +34,24 @@ Credentials are **never stored in the repo**. The server resolves them in this o
 
 1. `TLC_EMAIL` + `TLC_PASSWORD` environment variables, else
 2. `TLC_CREDENTIALS_FILE` env var pointing to a dotenv-style file, else
-3. `~/.config/tlc-mcp/credentials.env`
+3. `~/.config/tlc-mcp/credentials.env`, else
+4. **Windows only:** the **Windows Credential Manager** entry `tlc-mcp:traillifeconnect.com`
+   (email in the UserName field, password in the credential blob; DPAPI-encrypted for your
+   Windows account, survives reboots, visible/editable under Control Panel → Credential
+   Manager → Windows Credentials). The server fetches it via `scripts/tlc-credential.ps1
+   -Action get` (a short PowerShell child process at startup).
 
-Recommended setup:
+**Windows users:** `install.ps1` pops a dialog asking for email + password and stores them in
+the Credential Manager — no file to create. Re-enter later with `install.ps1 -SetCredentials`,
+or drive the helper directly:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\tlc-credential.ps1 -Action set    # popup
+powershell -ExecutionPolicy Bypass -File .\scripts\tlc-credential.ps1 -Action get    # test retrieval
+powershell -ExecutionPolicy Bypass -File .\scripts\tlc-credential.ps1 -Action delete # remove
+```
+
+Recommended setup (Linux / manual file) — replace the `***` mask with your TLC password:
 
 ```bash
 mkdir -p ~/.config/tlc-mcp
@@ -45,7 +62,9 @@ EOF
 chmod 600 ~/.config/tlc-mcp/credentials.env
 ```
 
-Missing credentials surface as a tool error: `{ "error": "No credentials at ~/.config/tlc-mcp/credentials.env" }`.
+Missing credentials surface as a tool error: `{ "error": "No credentials found: set
+TLC_EMAIL/TLC_PASSWORD, create ~/.config/tlc-mcp/credentials.env, or store them in Windows
+Credential Manager (scripts/tlc-credential.ps1 -Action set)." }`.
 
 ## 3. Registering with an MCP client
 
