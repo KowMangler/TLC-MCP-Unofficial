@@ -19,7 +19,7 @@ and the Track Advancement heatmap (read-only).
 | `tlc_event_add_lesson` | Add lesson by branch + item label (DepDrop cascade resolved); `level` or `patrols` scoping; verified on grid after create |
 | `tlc_lessons_report` | Lessons in a date range + per-patrol (Foxes/Hawks/ML) coverage |
 | `tlc_lesson_delete` | Remove a lesson (`les...` id), verified gone |
-| `tlc_advancement_report` | Track Advancement grid (READ-ONLY): per-step status per boy incl. earned date + tooltip note + purchased/awarded flags; per-patrol completion % |
+| `tlc_advancement_report` | Track Advancement grid (READ-ONLY): per-step status per boy incl. earned date + tooltip note + purchased/awarded flags; per-patrol completion %; award-requirements legend parsed from fragment head + per-boy Branch Pin / Sylvan Star eligibility |
 | `tlc_ical_feeds` | Personal iCal feed URLs (troop/area/region/.../public) |
 | `tlc_fetch_page` | Raw authenticated page GET (discovery/debug) |
 
@@ -84,7 +84,11 @@ the old code.)
   Hawks/Mountain Lions), `l3c59dc048e8` Foxes, `ib6d767d2f8e` Hawks,
   `k37693cfc748` Mountain Lions, `j8e296a067a3` Navigators, `x1ff1de77400`
   Adventurers. NOTE: in TLC's model Foxes/Hawks/Mountain Lions are LEVELS, not
-  patrols — scoping one patrol = its level id.
+  patrols — scoping one patrol = its level id. The Foxes/Hawks/Mountain Lions
+  ids are PER-TROOP (not portable across staff accounts): the server discovers
+  them at runtime from the group options in `trailmen-select` on
+  `/advancement/index` and caches them in `state/tlc-ids.json` (cleared by
+  `tlc_login`); the values listed here are this troop's examples.
 - Patrol ids (`Lesson[patrol_id][]`, toggle `patrol`): actual patrol names
   `p09d7de7eb33` Fox, `pb43500a3d53` Hawk, `pea9f6bbe0b8` Mountain Lion,
   `p494bec76be3` Legends, `pengmejgsla5` Guidon, `p5f123c605d9` Adventurer.
@@ -106,12 +110,34 @@ restored by re-toggling each cell once (`fix-advancement.js`, audit in
 and are being hand-corrected by staff from paper records. Rules below come from
 that incident.
 
+- **Award requirements legend (VERIFIED 2026-12-03):** the `badge-tracker-view`
+  fragment — not the `GET /advancement/index` page — begins with the branch
+  description + per-award requirement legend, both as plain text
+  (`Branch Pin = Core Steps (2); Elective Steps (1); Hit the Trail (1)`) and as a
+  `div.simple_grid_advancement` table (header row `#836728`, Branch Pin row,
+  Sylvan Star row `...-grey`). Parse it from the fragment head, before
+  `<tbody id="table_items">`.
+- **TLC site does NOT render these promotion rules (staff knowledge, 2026-12-03):**
+  1. Sylvan Star requires the **Branch Pin earned the PREVIOUS year** (the 2/1/1
+     legend alone is insufficient).
+  2. Any one **Family Home Activity** may substitute for exactly ONE missing
+     requirement item — 1 core XOR 1 elective XOR 1 HTT (never more than one).
 - `POST /advancement/process-advancement` is a **WRITE / TOGGLE**. It also
   overwrites the completion date: toggle-off DELETES the date, toggle-on stores
   the `dateSpecified` param (empty → null → renders `12/31/69`, tooltip
   `"Earned on: 12/31/1969"`). NEVER call it for reads; even a "net-zero"
   double-POST damages history. If a legitimate date correction is ever needed,
   use the page's `date-specified` datepicker flow (what staff does in the UI).
+  - **Date-correction recipe (verified 2026-12-03, `fix-heritage-dates-ui.js`):**
+    for each boy load `/advancement/index?level=wt&user_id=<uid>&award_id=<badge>&style=grid`,
+    client-unlock via `jQuery('#lock-checked').val('0')` (the renderer's click gate
+    `lockedGlobal!==lockedItem` is client-side; completed cells carry `data-locked="1"`),
+    set `#date-specified`, then click the cell twice (OFF clears, ON stores the date).
+    Cell ids start with digits — CSS-locate with `[id="..."]`, never `#id`.
+  - ⚠️ The same POST from a TLCClient (Playwright-request) session is **silently
+    refused** (`completed:0`, no state change) even with identical body shape —
+    the endpoint validates PHP-session context not reproducible from the raw client.
+    Batch date fixes must therefore drive the real UI page, not raw POSTs.
 - READ path (the only one tools use):
   1. session-configuring `GET /advancement/index?level=wt&user_id=<ids>&award_id=&style=grid`
      (also sets PHP-session state the AJAX endpoints read; supplies CSRF, badge
@@ -137,7 +163,9 @@ that incident.
   Sci&Tech `acbj0h1vca1j`, Hobbies `acn7nd1otizl`, Values `acgn1dpdw6jt`,
   Sports & Fitness `ac9r5nt7904r`, Outdoor Skills `ac9hfgsftr4d`; group ids
   double as level ids in `user_id` (All Foxes `l3c59dc048e8`, All Hawks
-  `ib6d767d2f8e`, All Mountain Lions `k37693cfc748`).
+  `ib6d767d2f8e`, All Mountain Lions `k37693cfc748` — per-troop values,
+  auto-discovered + cached in `state/tlc-ids.json` at runtime, see Levels note
+  above; badge ids come from `badge-select` per session and are catalog-wide).
 - PITFALL: Playwright `request.post({form})` mangles PHP `key[]` array params —
   serialize the urlencoded body yourself (`TLCClient.formBody` + `postRaw`).
 

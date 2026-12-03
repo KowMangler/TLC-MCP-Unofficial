@@ -2,8 +2,10 @@
 // MCP server for Trail Life Connect (traillifeconnect.com).
 // Calendar reporting + event create/update/delete against the TLC Yii app.
 //
-// Credentials: TLC_EMAIL / TLC_PASSWORD env vars, or
-// ~/.config/tlc-mcp/credentials.env. Session (trusted-device) cached in state/.
+// Credentials: TLC_EMAIL / TLC_PASSWORD env vars,
+// ~/.config/tlc-mcp/credentials.env, or (Windows) the Credential Manager entry
+// 'tlc-mcp:traillifeconnect.com' read via scripts/tlc-credential.ps1 -Action get.
+// Session (trusted-device) cached in state/.
 
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -11,7 +13,8 @@ import { z } from 'zod';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { TLCClient, BASE_URL } from './tlc-client.js';
+import { spawnSync } from 'child_process';
+import { TLCClient, BASE_URL, STATE_FILE } from './tlc-client.js';
 
 function loadCredentials() {
   if (process.env.TLC_EMAIL && process.env.TLC_PASSWORD) {
@@ -27,6 +30,22 @@ function loadCredentials() {
       if (m) out[m[1]] = m[2].replace(/^["']|["']$/g, '');
     }
     if (out.TLC_EMAIL && out.TLC_PASSWORD) return { email: out.TLC_EMAIL, password: out.TLC_PASSWORD };
+  }
+  // Windows: Credential Manager (keystore) via helper. The helper prints JSON on stdout;
+  // the password never exists as a file in or outside the repo.
+  if (process.platform === 'win32') {
+    const helper = path.join(__dirname, '..', 'scripts', 'tlc-credential.ps1');
+    if (fs.existsSync(helper)) {
+      try {
+        const r = spawnSync('powershell.exe',
+          ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', helper, '-Action', 'get'],
+          { encoding: 'utf8', windowsHide: true, timeout: 20000, stdio: ['ignore', 'pipe', 'pipe'] });
+        if (r.status === 0 && r.stdout) {
+          const j = JSON.parse(r.stdout.trim().replace(/^\uFEFF/, ''));
+          if (j.email && j.password) return { email: j.email, password: j.password };
+        }
+      } catch { /* keystore unavailable - fall through to empty */ }
+    }
   }
   return {};
 }
@@ -45,6 +64,47 @@ function textResult(obj) {
 
 async function ensureSession() {
   await tlc.ensureAuthed(creds.email, creds.password);
+}
+
+// ---- patrol group id discovery -------------------------------------------------
+// "All Foxes"-style patrol group ids are per-troop, NOT portable across staff
+// accounts. /advancement/index lists this account's groups at the top of the
+// trailmen select, before the per-boy optgroups:
+//   <select name="trailmen-select[]"> <option value="...">All Foxes|fox_head</option>
+//   ... <optgroup label="..."> boys ...
+// We resolve them on first use and cache beside the session file (state/ is
+// gitignored); tlc_login clears the cache so a different account re-discovers.
+const IDS_FILE = process.env.TLC_IDS_FILE || path.join(path.dirname(STATE_FILE), 'tlc-ids.json');
+
+function parsePatrolGroupIds(html) {
+  const sel = (html.match(/<select[^>]*name="trailmen-select\[\]"[\s\S]*?<\/select>/) || [])[0];
+  if (!sel) return null;
+  const out = {};
+  for (const m of sel.split('<optgroup')[0].matchAll(/<option value="([^"]*)"[^>]*>([^<]*)/g)) {
+    const label = m[2].replace(/\|.*$/, '').trim().replace(/^all\s+/i, '').toLowerCase();
+    if (m[1] && label) out[label] = m[1];
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+let patrolIdsCache = null;
+async function patrolGroupIds() {
+  if (patrolIdsCache) return patrolIdsCache;
+  try {
+    const c = JSON.parse(fs.readFileSync(IDS_FILE, 'utf8'));
+    if (c && c.patrols) return (patrolIdsCache = c.patrols);
+  } catch { /* no cache yet */ }
+  const r = await tlc.fetchText('/advancement/index?level=wt&award_id=&style=grid');
+  if (r.status === 'UNAUTHENTICATED') throw new Error('session expired');
+  const patrols = parsePatrolGroupIds(r.body);
+  if (patrols) {
+    try {
+      fs.mkdirSync(path.dirname(IDS_FILE), { recursive: true });
+      fs.writeFileSync(IDS_FILE, JSON.stringify({ patrols, updated: new Date().toISOString() }, null, 2));
+    } catch { /* cache write is best-effort */ }
+    patrolIdsCache = patrols;
+  }
+  return patrols;
 }
 
 // Load the create form once and cache Event[...] defaults + event-type options.
@@ -153,9 +213,10 @@ server.registerTool(
   },
   async ({ sms_code, force }) => {
     if (!creds.email || !creds.password)
-      return textResult({ error: 'No credentials at ~/.config/tlc-mcp/credentials.env' });
+      return textResult({ error: 'No credentials found: set TLC_EMAIL/TLC_PASSWORD, create ~/.config/tlc-mcp/credentials.env, or store them in Windows Credential Manager (scripts/tlc-credential.ps1 -Action set).' });
     try {
       if (!force && (await tlc.isAuthed())) return textResult({ ok: true, note: 'saved session valid' });
+      fs.rmSync(IDS_FILE, { force: true }); // fresh login may be a different account: re-discover ids
       const r = await tlc.login(creds.email, creds.password);
       if (r.landedOn.includes('sms-verify')) {
         if (!sms_code)
@@ -380,11 +441,12 @@ server.registerTool(
   },
   async ({ ref, branch, item, level = 'Woodlands Trail', patrols, title, notes = '', game_time = '' }) => {
     await ensureSession();
+    const groupIds = (await patrolGroupIds()) || {};
     const LEVEL_IDS = {
       'woodlands trail': 'wt',
-      'foxes': 'l3c59dc048e8',
-      'hawks': 'ib6d767d2f8e',
-      'mountain lions': 'k37693cfc748',
+      'foxes': groupIds.foxes,
+      'hawks': groupIds.hawks,
+      'mountain lions': groupIds['mountain lions'],
       'navigators': 'j8e296a067a3',
       'adventurers': 'x1ff1de77400',
     };
@@ -546,7 +608,7 @@ server.registerTool(
   {
     title: 'TLC advancement completion report (Track Advancement heatmap)',
     description:
-      'READ-ONLY Track Advancement grid (never touches write endpoints): per step, per boy: earned/not + completion date + tooltip note + purchased/awarded flags, with per-patrol completion % (badge default Heritage Branch, Woodlands Trail Foxes/Hawks/Mountain Lions).',
+      'READ-ONLY Track Advancement grid (never touches write endpoints): per step, per boy: earned/not + completion date + tooltip note + purchased/awarded flags, with per-patrol completion % (badge default Heritage Branch, Woodlands Trail Foxes/Hawks/Mountain Lions). Also returns the award-requirements legend parsed from the fragment head + per-boy eligibility for the branch awards (Branch Pin / Sylvan Star).',
     inputSchema: {
       badge: z.string().optional().describe('Badge/branch label, e.g. "Heritage Branch", "Values Branch" (default Heritage Branch)'),
       level: z.string().optional().describe('Woodlands Trail (default), Navigators, or Adventurers'),
@@ -561,7 +623,10 @@ server.registerTool(
     const wantedPatrols = (patrols && patrols.length ? patrols : ['Foxes', 'Hawks', 'Mountain Lions']);
 
     // 1. Session-configured GET: sets level + group context, gives CSRF, badge options, WT roster.
-    const groupIds = { foxes: 'l3c59dc048e8', hawks: 'ib6d767d2f8e', 'mountain lions': 'k37693cfc748' };
+    const groupIds = (await patrolGroupIds()) || {};
+    const missing = wantedPatrols.filter((p) => !groupIds[p.toLowerCase()]);
+    if (missing.length)
+      return textResult({ error: `No group id for ${missing.join(', ')} — known patrols: ${Object.keys(groupIds).join(', ') || '(none discovered; state/tlc-ids.json may be stale, re-run tlc_login)'}` });
     const gid = wantedPatrols.map((p) => groupIds[p.toLowerCase()]).filter(Boolean).join(',');
     const page = await tlc.fetchText(`/advancement/index?level=${levelParam}&user_id=${gid}&award_id=&style=grid`);
     if (page.status === 'UNAUTHENTICATED') return textResult({ error: 'session expired' });
@@ -647,14 +712,102 @@ server.registerTool(
         return { name: b.name, steps_earned: `${earned}/${steps.length}` };
       });
     }
+
+    // 5. Award requirements legend — served by badge-tracker-view in the fragment
+    //    HEAD (before <tbody id="table_items">), plain-text lines per award.
+    //    Staff promotion rules are NOT rendered by TLC anywhere; they are injected
+    //    as fixed knowledge (see README "Award requirements legend" / "promotion
+    //    rules" bullets). NEVER call /advancement/process-advancement here.
+    const head = frag.body.slice(0, frag.body.indexOf('<tbody id="table_items">'));
+    const awardReqs = {};
+    for (const m of head.matchAll(
+      /(Branch Pin|Sylvan Star)\s*=\s*Core Steps \((\d+)\);\s*Elective Steps \((\d+)\);\s*Hit the Trail \((\d+)\)/g)) {
+      awardReqs[m[1]] = { core_steps: +m[2], elective_steps: +m[3], hit_the_trail: +m[4] };
+    }
+    const staffRules = [
+      'Sylvan Star additionally requires the Branch Pin earned the PREVIOUS year (not rendered by TLC)',
+      'Any one Family Home Activity may substitute for exactly ONE missing item: 1 core XOR 1 elective XOR 1 HTT (never more than one)',
+    ];
+    const award_requirements = {
+      parsed_from_legend: awardReqs,
+      legend_found: Object.keys(awardReqs).length > 0,
+      staff_promotion_rules: staffRules,
+      note: Object.keys(awardReqs).length
+        ? 'per-award step counts parsed from this badge\'s own legend; promotion rules are staff knowledge TLC never renders'
+        : 'legend lines not found in fragment head — eligibility below uses zero thresholds and may UNDERSTATE progress',
+    };
+
+    // 6. Eligibility. Categories come from the grid's own section headers; the two
+    //    award rows ("Branch Pin Earned" / "Sylvan Star...") are excluded from counts.
+    const sect = (s) => s.section.toLowerCase();
+    const isAwardRow = (s) => /(branch pin|sylvan star)/i.test(s.name) && /earned/i.test(s.name);
+    const catSteps = {
+      core: steps.filter((s) => sect(s).includes('core') && !isAwardRow(s)),
+      elective: steps.filter((s) => sect(s).includes('elective') && !isAwardRow(s)),
+      hit_the_trail: steps.filter((s) => sect(s).includes('hit the trail') && !isAwardRow(s)),
+      family_home: steps.filter((s) => sect(s).includes('family home') && !isAwardRow(s)),
+    };
+    const pinRow = steps.find((s) => /branch pin/i.test(s.name) && /earned/i.test(s.name));
+    const starRow = steps.find((s) => /sylvan star/i.test(s.name));
+    // completed_on_date renders MM/DD/YY (4-digit years also tolerated).
+    const parseYear = (on) => {
+      const m = (on || '').match(/\/(\d{2}|\d{4})\s*$/);
+      if (!m) return null;
+      const y = m[1].length === 2 ? 2000 + +m[1] : +m[1];
+      return y === 1969 || y === 1970 ? null : y; // '12/31/1969' = null date (incident artifact)
+    };
+    const currentYear = new Date().getFullYear();
+    const eligibility = boys.map((b) => {
+      const count = (arr) => arr.reduce((n, s) => n + (cellFor(s, b)?.done ? 1 : 0), 0);
+      const counts = {
+        core: count(catSteps.core), elective: count(catSteps.elective),
+        hit_the_trail: count(catSteps.hit_the_trail), family_home: count(catSteps.family_home),
+      };
+      const evalAward = (key) => {
+        const req = awardReqs[key] || { core_steps: 0, elective_steps: 0, hit_the_trail: 0 };
+        const lack = {
+          core_steps: Math.max(0, req.core_steps - counts.core),
+          elective_steps: Math.max(0, req.elective_steps - counts.elective),
+          hit_the_trail: Math.max(0, req.hit_the_trail - counts.hit_the_trail),
+        };
+        const deficits = Object.values(lack).reduce((a, v) => a + v, 0);
+        const fhaCanCover = deficits === 1 && counts.family_home >= 1;
+        return { required: req, lacking: lack, meets_requirements: deficits === 0,
+          one_fha_could_cover: fhaCanCover };
+      };
+      const pinCell = pinRow && cellFor(pinRow, b);
+      const starCell = starRow && cellFor(starRow, b);
+      const pinYear = parseYear(pinCell?.on);
+      const bp = evalAward('Branch Pin');
+      const ss = evalAward('Sylvan Star');
+      let pinPrevYear;
+      if (!pinCell?.done) pinPrevYear = 'no_pin_on_record';
+      else if (pinYear === null) pinPrevYear = 'pin_date_unknown'; // earned but date wiped/unset
+      else if (pinYear === currentYear - 1) pinPrevYear = 'met';
+      else pinPrevYear = `pin_earned_${pinYear}_not_previous_year`;
+      const verdict = (aw) => aw.meets_requirements ? 'meets_requirements'
+        : aw.one_fha_could_cover ? 'one_fha_from_eligible' : 'not_yet';
+      return {
+        boy: b.name, patrol: b.patrol, counts,
+        branch_pin: { earned: !!pinCell?.done, earned_on: pinCell?.on || '', ...bp, status: pinCell?.done ? 'earned' : verdict(bp) },
+        sylvan_star: { earned: !!starCell?.done, earned_on: starCell?.on || '', pin_previous_year_prerequisite: pinPrevYear, ...ss,
+          status: starCell?.done ? 'earned'
+            : pinPrevYear !== 'met' && pinPrevYear !== 'pin_date_unknown' ? 'blocked_by_pin_prerequisite'
+            : ss.meets_requirements ? 'meets_requirements_pin_prev_year_' + (pinPrevYear === 'met' ? 'verified' : 'date_unverified')
+            : ss.one_fha_could_cover ? 'one_fha_from_eligible' : 'not_yet' },
+      };
+    });
+
     return textResult({
       badge: bm[0].label,
       level,
       patrols: patrolNames,
       total_boys: boys.length,
       note: 'state parsed from server-rendered grid fragment; no write endpoints called',
+      award_requirements,
       steps: report,
       per_patrol: perPatrolTotals,
+      eligibility,
     });
   }
 );

@@ -13,7 +13,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 
 export const BASE_URL = process.env.TLC_BASE_URL || 'https://www.traillifeconnect.com';
-const STATE_FILE = process.env.TLC_STATE_FILE || path.join(ROOT, 'state', 'tlc-session.json');
+export const STATE_FILE = process.env.TLC_STATE_FILE || path.join(ROOT, 'state', 'tlc-session.json');
 
 export class TLCClient {
   constructor({ stateFile = STATE_FILE } = {}) {
