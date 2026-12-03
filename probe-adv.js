@@ -2,7 +2,7 @@
 // This probe caused the advancement-grid corruption incident:
 // POST /advancement/process-advancement TOGGLES the cell's completed state
 // (it is the cell-click write handler; the JSON response echoes the NEW state).
-// Its one cell POST flipped Christian Heritage for a probe trailman; the full
+// Its one cell POST flipped Christian Heritage for one probe trailman; the full
 // incident (a report tool POSTing every cell) was repaired by re-toggling each
 // touched cell exactly once — see fix-advancement.js + out/fix-log.jsonl.
 //
